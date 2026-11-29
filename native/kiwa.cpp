@@ -2232,24 +2232,6 @@ static int negamax(int depth, int alpha, int beta, int ply, bool canNull, uint32
     if (sc >= beta) return beta;
   }
 
-  // ProbCut (TT move): a shallow search of the TT move with a raised beta.
-  // If it fails high by a wide margin the node is almost certainly a cut, so
-  // skip the full-width search and return beta. Cheap and safe: only the TT
-  // move is tried, and only when it is legal in this position.
-  if (excludedMove == 0 && !inCheck && depth >= 4 && ttMove != 0 &&
-      abs(beta) < MATE - 100) {
-    const int raisedBeta = beta + 200;
-    makeMove(ttMove);
-    if (!attacked(kingSq[side ^ 1], side)) {
-      const int sc = -negamax(depth - 3, -raisedBeta, -raisedBeta + 1, ply + 1, false);
-      if (sc >= raisedBeta) {
-        unmakeMove(ttMove);
-        return beta;
-      }
-    }
-    unmakeMove(ttMove);
-  }
-
   const int base = ply * MAX_MOVES;
   const uint32_t prevMv = ply > 0 ? moveStack[ply - 1] : 0;
   const int n = generateMoves(base, false);
