@@ -2029,6 +2029,26 @@ static int quiesce(int alpha, int beta, int ply, bool inCheck) {
   if (searchStop) return 0;
   if (ply >= MAX_PLY - 1) return evaluate();
 
+  const int origAlpha = alpha;
+  uint32_t ttMove = 0;
+  {
+    const size_t idx = ttIdx(key);
+    if (ttEntries[idx].key == key) {
+      atomic_thread_fence(memory_order_acquire);
+      uint32_t pm = 0; int ps = 0, pdepth = 0, pflag = 0;
+      unpackTT(ttEntries[idx].payload, pm, ps, pdepth, pflag);
+      ttMove = pm;
+      if (pdepth >= 0) {
+        int sc = ps;
+        if (sc > MATE - 1000) sc -= ply;
+        else if (sc < -MATE + 1000) sc += ply;
+        if (pflag == 0) return sc;
+        if (pflag == 1 && sc <= alpha) return sc;
+        if (pflag == 2 && sc >= beta) return sc;
+      }
+    }
+  }
+
   int best;
   if (!inCheck) {
     const int stand = evaluate();
@@ -2041,8 +2061,9 @@ static int quiesce(int alpha, int beta, int ply, bool inCheck) {
 
   const int base = ply * MAX_MOVES;
   const int n = generateMoves(base, !inCheck);
-  for (int i = 0; i < n; i++) scoreBuf[base + i] = moveScore(moveBuf[base + i], 0, ply, 0);
+  for (int i = 0; i < n; i++) scoreBuf[base + i] = moveScore(moveBuf[base + i], ttMove, ply, 0);
 
+  uint32_t bestMove = 0;
   int legal = 0;
   for (int i = 0; i < n; i++) {
     const uint32_t mv = pickMove(base, n, i);
@@ -2075,14 +2096,19 @@ static int quiesce(int alpha, int beta, int ply, bool inCheck) {
     if (searchStop) return 0;
     if (sc > best) {
       best = sc;
+      bestMove = mv;
       if (sc > alpha) {
         alpha = sc;
-        if (sc >= beta) return sc;
+        if (sc >= beta) {
+          ttStore(0, sc, 2, mv, ply);
+          return sc;
+        }
       }
     }
   }
   // In check with no legal evasion the position is mate, not a leaf eval.
   if (inCheck && legal == 0) return -MATE + ply;
+  ttStore(0, best, best >= beta ? 2 : (best > origAlpha ? 0 : 1), bestMove, ply);
   return best;
 }
 
