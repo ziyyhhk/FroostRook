@@ -2023,6 +2023,7 @@ static uint32_t pickMove(int base, int n, int i) {
   return moveBuf[base + i];
 }
 
+static void ttStore(int depth, int score, int flag, uint32_t move, int ply);
 static int quiesce(int alpha, int beta, int ply, bool inCheck) {
   nodes++;
   if ((nodes & 1023) == 0 && timeUp()) searchStop = true;
