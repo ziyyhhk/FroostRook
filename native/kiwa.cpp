@@ -240,6 +240,7 @@ static thread_local int stateTop = 0;
 
 static thread_local u64 posKeys[MAX_HIST];
 static thread_local int histLen = 0;
+static thread_local int nullCount = 0;  // null moves currently on the stack
 
 static thread_local uint32_t moveBuf[MAX_PLY * MAX_MOVES];
 static thread_local int scoreBuf[MAX_PLY * MAX_MOVES];
@@ -650,20 +651,20 @@ static int generateMoves(int base, bool capturesOnly) {
       }
     }
 
-    if (!capturesOnly) {
-      const int one = from + dir;
-      if (!(one & 0x88) && b[one] == 0) {
-        if (r == promoRank) {
-          n = addMove(base, n, from, one, QUEEN, 0);
-          n = addMove(base, n, from, one, ROOK, 0);
-          n = addMove(base, n, from, one, BISHOP, 0);
-          n = addMove(base, n, from, one, KNIGHT, 0);
-        } else {
-          n = addMove(base, n, from, one, 0, 0);
-          const int two = one + dir;
-          if (r == startRank && b[two] == 0) {
-            n = addMove(base, n, from, two, 0, F_DOUBLE);
-          }
+    const int one = from + dir;
+    if (!(one & 0x88) && b[one] == 0) {
+      if (r == promoRank) {
+        // Quiet promotions must also be searched in quiescence: a pawn that
+        // can promote for free is a tactical shot, not a quiet move.
+        n = addMove(base, n, from, one, QUEEN, 0);
+        n = addMove(base, n, from, one, ROOK, 0);
+        n = addMove(base, n, from, one, BISHOP, 0);
+        n = addMove(base, n, from, one, KNIGHT, 0);
+      } else if (!capturesOnly) {
+        n = addMove(base, n, from, one, 0, 0);
+        const int two = one + dir;
+        if (r == startRank && b[two] == 0) {
+          n = addMove(base, n, from, two, 0, F_DOUBLE);
         }
       }
     }
@@ -911,13 +912,18 @@ static inline void makeNull() {
   if (epKeyed) key ^= ZE[epSq & 7];
   epSq = -1;
   epKeyed = false;
-  halfmove++;
+  // A null move is not a real reversible move: resetting the counter avoids a
+  // false fifty-move draw at the child (halfmove 99 -> 100), and nullCount
+  // tells repetition detection to ignore the hypothetical side swap.
+  halfmove = 0;
+  nullCount++;
   key ^= ZS;
   side ^= 1;
 }
 
 static inline void unmakeNull() {
   const int st = --stateTop;
+  nullCount--;
   side ^= 1;
   castling = stCastling[st];
   epSq = stEp[st];
@@ -988,29 +994,29 @@ enum TuneParam {
   TUNE_PARAM_COUNT
 };
 static int TUNE[TUNE_PARAM_COUNT] = {
-  3, 2, 2, 1,               // P_MOB_*_MG (knight bishop rook queen)
-  3, 2, 3, 1,               // P_MOB_*_EG
-  25, 15, 15, 10,           // P_OUT_*
-  45, 40, 30, 15,           // P_PAWN_*
-  30, 30, 25, 20,           // P_LOOSE_*
-  20, 35, 60, 100,          // P_PASS_MG ranks 3..6
-  20, 35, 60, 100,          // P_PASS_EG ranks 3..6
-  18, 12,                   // P_ROOK_PASS_*
-  12, 12,                   // P_DOUBLED_*
-  14, 14,                   // P_ISOLATED_*
-  4, 2,                     // P_CONN_*
-  6, 8,                     // P_BACK_*
-  30, 30,                   // P_BISHOP_PAIR_*
-  3, 2,                     // P_BADB_*
-  18, 18,                   // P_ROOK_OPEN_*
-  8, 8,                     // P_ROOK_SEMI_*
-  14, 14,                   // P_ROOK_7TH_*
-  12, 8,                    // P_ROOK_CONN_*
+  4, 5, 2, 1,               // P_MOB_*_MG (knight bishop rook queen)
+  6, 5, 3, 1,               // P_MOB_*_EG
+  18, 22, 21, 15,           // P_OUT_*
+  67, 60, 43, 13,           // P_PAWN_*
+  43, 43, 36, 30,           // P_LOOSE_*
+  10, 19, 90, 51,           // P_PASS_MG ranks 3..6
+  23, 30, 90, 150,          // P_PASS_EG ranks 3..6
+  9, 6,                     // P_ROOK_PASS_*
+  18, 12,                   // P_DOUBLED_*
+  11, 8,                    // P_ISOLATED_*
+  3, 4,                     // P_CONN_*
+  3, 11,                    // P_BACK_*
+  32, 43,                   // P_BISHOP_PAIR_*
+  6, 5,                     // P_BADB_*
+  26, 26,                   // P_ROOK_OPEN_*
+  12, 12,                   // P_ROOK_SEMI_*
+  21, 21,                   // P_ROOK_7TH_*
+  18, 4,                    // P_ROOK_CONN_*
   2,                        // P_PASS_KD (passed-pawn king-distance multiplier)
-  40, 20, 12,               // P_KD_CAP, P_OPEN_MG, P_SEMI_MG
-  8, 4, 10,                 // P_SHIELD_PAWN, P_SHIELD_PAWN2, P_SHIELD_HOLE
-  8,                        // P_TEMPO
-  2, 3, 5,                  // P_ATTACK_KNIGHT, P_ATTACK_ROOK, P_ATTACK_QUEEN
+  60, 30, 18,               // P_KD_CAP, P_OPEN_MG, P_SEMI_MG
+  12, 1, 6,                 // P_SHIELD_PAWN, P_SHIELD_PAWN2, P_SHIELD_HOLE
+  12,                       // P_TEMPO
+  5, 6, 8,                  // P_ATTACK_KNIGHT, P_ATTACK_ROOK, P_ATTACK_QUEEN
 };
 static const char* TUNE_NAMES[TUNE_PARAM_COUNT] = {
   "P_MOB_N_MG", "P_MOB_B_MG", "P_MOB_R_MG", "P_MOB_Q_MG",
@@ -1078,7 +1084,7 @@ static const int TUNE_DEFAULT[TUNE_PARAM_COUNT] = {
 // history score is strongly negative is skipped outright. LMP prunes by
 // move count; this prunes by what the move has actually done in this game.
 #ifndef KIWA_HISTORY_PRUNE
-#define KIWA_HISTORY_PRUNE 0
+#define KIWA_HISTORY_PRUNE 1
 #endif
 #ifndef KIWA_HISTORY_PRUNE_MARGIN
 #define KIWA_HISTORY_PRUNE_MARGIN 700
@@ -1094,7 +1100,7 @@ static const int TUNE_DEFAULT[TUNE_PARAM_COUNT] = {
 // king is close. Converts won endings instead of shuffling; never fires once
 // both sides have material or pawns.
 #ifndef KIWA_MOPUP
-#define KIWA_MOPUP 0
+#define KIWA_MOPUP 1
 #endif
 // History-aware LMR. Overridable build switch. The 1.0.3 measurement
 // (+47k nodes, +0 WAC) decided against it; the 1.0.4 re-cut measured it in the
@@ -1926,6 +1932,7 @@ static bool hasNonPawn(int c) {
 // Any earlier occurrence: used inside the search to cut cycles. A single
 // repetition is not a draw and must not be scored as one.
 static bool isRepetition() {
+  if (nullCount) return false;
   int stop = histLen - 1 - halfmove;
   if (stop < 0) stop = 0;
   for (int i = histLen - 3; i >= stop; i -= 2) {
@@ -1937,6 +1944,7 @@ static bool isRepetition() {
 // A real threefold claim: the current position plus two earlier identical
 // positions within the reversible window. This is the root adjudication rule.
 static bool isThreefold() {
+  if (nullCount) return false;
   int stop = histLen - 1 - halfmove;
   if (stop < 0) stop = 0;
   int seen = 0;
@@ -2053,9 +2061,9 @@ static int quiesce(int alpha, int beta, int ply, bool inCheck) {
       const int promo = (mv >> 14) & 7;
       const int victim = (flags & F_CAP) ? (board[to] ? typeOf(board[to]) : PAWN) : 0;
       if (!promo && victim && best + VAL_MG[victim] + 200 < alpha) continue;
-      // A capture of a cheaper piece by a more valuable one is the only kind
-      // that can lose material by the exchange sequence; check those with SEE
-      // rather than every capture. Checks and promotions are never pruned.
+      // Prune any capture that loses material by the exchange sequence, not
+      // only cheaper-victim captures: Rxd5 defended by a pawn and QxQ
+      // defended by a pawn are just as bad as NxP defended by a pawn.
 #ifndef NO_SEE_PRUNE
       if (!promo && (flags & F_CAP) && victim &&
           VAL_MG[victim] < VAL_MG[typeOf(board[mv & 127])] && see(mv) < 0) {
@@ -2108,7 +2116,8 @@ static void ttStore(int depth, int score, int flag, uint32_t move, int ply) {
   e.key = key;
 }
 
-static int negamax(int depth, int alpha, int beta, int ply, bool canNull, uint32_t excludedMove = 0) {
+static int negamax(int depth, int alpha, int beta, int ply, bool canNull,
+                   uint32_t excludedMove = 0, int inCheckHint = -1) {
   nodes++;
   if ((nodes & 1023) == 0 && timeUp()) searchStop = true;
   if (searchStop) return 0;
@@ -2152,7 +2161,11 @@ static int negamax(int depth, int alpha, int beta, int ply, bool canNull, uint32
     }
   }
 
-  const bool inCheck = attacked(kingSq[side], side ^ 1);
+  // The parent already knows whether this position is in check (it computed
+  // givesCheck right after making the move), so reuse that instead of paying
+  // for another full attacked() scan at every node.
+  const bool inCheck = inCheckHint >= 0 ? (inCheckHint != 0)
+                                        : attacked(kingSq[side], side ^ 1);
   if (depth <= 0) return quiesce(alpha, beta, ply, inCheck);
 
   // IIR deliberately absent: A/B tests showed it lost tactics without a
@@ -2174,7 +2187,8 @@ static int negamax(int depth, int alpha, int beta, int ply, bool canNull, uint32
     else if (sBeta < -MATE + 1000) sBeta += ply;
     sBeta -= (25 + 3 * depth);
     if (sBeta < -MATE + ply) sBeta = -MATE + ply;
-    const int sScore = negamax((depth - 1) / 2, sBeta - 1, sBeta, ply, false, ttMove);
+    const int sScore = negamax((depth - 1) / 2, sBeta - 1, sBeta, ply, false, ttMove,
+                               inCheck ? 1 : 0);
     if (sScore < sBeta) singularExt = 1;
   }
 #endif
@@ -2280,7 +2294,7 @@ static int negamax(int depth, int alpha, int beta, int ply, bool canNull, uint32
     int sc;
 
     if (legal == 1) {
-      sc = -negamax(newDepth, -beta, -alpha, ply + 1, true);
+      sc = -negamax(newDepth, -beta, -alpha, ply + 1, true, 0, givesCheck ? 1 : 0);
     } else {
       int reduction = 0;
       if (depth >= 3 && legal >= 4 && !promo && !inCheck && !givesCheck) {
@@ -2301,12 +2315,12 @@ static int negamax(int depth, int alpha, int beta, int ply, bool canNull, uint32
         if (reduction > newDepth - 1) reduction = newDepth - 1;
         if (reduction < 0) reduction = 0;
       }
-      sc = -negamax(newDepth - reduction, -alpha - 1, -alpha, ply + 1, true);
+      sc = -negamax(newDepth - reduction, -alpha - 1, -alpha, ply + 1, true, 0, givesCheck ? 1 : 0);
       if (sc > alpha && reduction > 0) {
-        sc = -negamax(newDepth, -alpha - 1, -alpha, ply + 1, true);
+        sc = -negamax(newDepth, -alpha - 1, -alpha, ply + 1, true, 0, givesCheck ? 1 : 0);
       }
       if (sc > alpha && sc < beta) {
-        sc = -negamax(newDepth, -beta, -alpha, ply + 1, true);
+        sc = -negamax(newDepth, -beta, -alpha, ply + 1, true, 0, givesCheck ? 1 : 0);
       }
     }
     unmakeMove(mv);
@@ -2555,8 +2569,9 @@ static void clockBudget(const SearchOpts& opts, i64 started, i64& hard, i64& sof
     hard = started + min(budget, (i64)floor(alloc * 1.5));
     return;
   }
-  if (opts.infinite || opts.ponder) { hard = started + 20000; soft = hard; alloc = 0; return; }
+  if (opts.infinite || opts.ponder) { hard = INT64_MAX; soft = INT64_MAX; alloc = 0; return; }
   if (opts.depth) { hard = INT64_MAX; soft = INT64_MAX; alloc = 0; return; }
+  if (opts.nodeBudget > 0) { hard = INT64_MAX; soft = INT64_MAX; alloc = 0; return; }
   hard = started + 1000;
   soft = hard;
   alloc = 1000;
